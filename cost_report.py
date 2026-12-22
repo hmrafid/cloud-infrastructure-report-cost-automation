@@ -1,8 +1,8 @@
 """Print a daily AWS cost report.
 
-The latest day, the day before it, month-to-date spend, and the top services
-come from Cost Explorer. The rest of the report is still sample data. A config
-file lists where the report would be sent.
+The latest day, the day before it, month-to-date spend, the top services,
+and the month-end forecast come from Cost Explorer. Anomalies are still
+sample data. A config file lists where the report would be sent.
 """
 
 import argparse
@@ -62,6 +62,17 @@ class MonthComparison:
     prior_total: Decimal
     unit: str
     estimated: bool
+
+
+@dataclass(frozen=True)
+class MonthForecast:
+    projected_total: Decimal
+    low: Decimal
+    high: Decimal
+    unit: str
+    known_through: date
+    forecast_from: date
+    note: str
 
 
 @dataclass(frozen=True)
@@ -359,6 +370,93 @@ def top_services(services, limit=TOP_SERVICE_COUNT):
     return tuple(ranked[:limit])
 
 
+def next_month_start(day):
+    if day.month == 12:
+        return date(day.year + 1, 1, 1)
+    return date(day.year, day.month + 1, 1)
+
+
+def forecast_bounds(response):
+    mean = Decimal(response["Total"]["Amount"])
+    unit = response["Total"]["Unit"]
+    low = Decimal("0")
+    high = Decimal("0")
+    saw_bounds = False
+    for item in response.get("ForecastResultsByTime", []):
+        if "PredictionIntervalLowerBound" in item and "PredictionIntervalUpperBound" in item:
+            low += Decimal(item["PredictionIntervalLowerBound"])
+            high += Decimal(item["PredictionIntervalUpperBound"])
+            saw_bounds = True
+    if not saw_bounds:
+        return mean, mean, mean, unit
+    return mean, low, high, unit
+
+
+def month_end_forecast(client, results, today, latest, month):
+    totals = day_totals_by_date(results, today)
+    month_last = next_month_start(latest.day) - timedelta(days=1)
+    known = month.month_total
+    bridge_start = latest.day + timedelta(days=1)
+    bridge_end = min(month_last, today - timedelta(days=1))
+    if bridge_start <= bridge_end:
+        bridge_total, _, _ = sum_days(totals, bridge_start, bridge_end)
+        known += bridge_total
+
+    forecast_end = next_month_start(latest.day)
+    if today >= forecast_end:
+        return MonthForecast(
+            projected_total=known,
+            low=known,
+            high=known,
+            unit=month.unit,
+            known_through=month_last,
+            forecast_from=month_last,
+            note="",
+        )
+
+    try:
+        response = client.get_cost_forecast(
+            TimePeriod={"Start": today.isoformat(), "End": forecast_end.isoformat()},
+            Metric="UNBLENDED_COST",
+            Granularity="MONTHLY",
+            Filter=cost_filter(),
+            PredictionIntervalLevel=80,
+        )
+    except client.exceptions.DataUnavailableException:
+        return MonthForecast(
+            projected_total=known,
+            low=known,
+            high=known,
+            unit=month.unit,
+            known_through=latest.day,
+            forecast_from=today,
+            note="Forecast unavailable: Cost Explorer does not have enough history yet.",
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "AccessDeniedException":
+            return MonthForecast(
+                projected_total=known,
+                low=known,
+                high=known,
+                unit=month.unit,
+                known_through=latest.day,
+                forecast_from=today,
+                note="Forecast unavailable: this AWS identity needs ce:GetCostForecast.",
+            )
+        raise
+
+    mean, low, high, unit = forecast_bounds(response)
+    return MonthForecast(
+        projected_total=known + mean,
+        low=known + low,
+        high=known + high,
+        unit=unit,
+        known_through=today - timedelta(days=1),
+        forecast_from=today,
+        note="",
+    )
+
+
 def fetch_report_figures(today):
     client = cost_explorer_client()
     results = fetch_daily_totals(client, today)
@@ -367,7 +465,8 @@ def fetch_report_figures(today):
     services = top_services(
         service_costs_from_results(fetch_service_costs(client, latest.day))
     )
-    return latest, previous, month, services
+    forecast = month_end_forecast(client, results, today, latest, month)
+    return latest, previous, month, services, forecast
 
 
 def describe_day_comparison(latest, previous):
@@ -422,6 +521,29 @@ def describe_top_services(day, services, unit, estimated):
     return "\n".join(lines)
 
 
+def describe_forecast(forecast):
+    if forecast.note:
+        return forecast.note
+    if forecast.forecast_from == forecast.known_through:
+        return (
+            f"Month-end forecast: {format_money(forecast.projected_total, forecast.unit)} "
+            f"(spend through {forecast.known_through.isoformat()} is the month total)"
+        )
+    return "\n".join(
+        [
+            (
+                f"Month-end forecast: {format_money(forecast.projected_total, forecast.unit)} "
+                f"(range {format_money(forecast.low, forecast.unit)} "
+                f"to {format_money(forecast.high, forecast.unit)})"
+            ),
+            (
+                f"Includes spend through {forecast.known_through.isoformat()} "
+                f"plus the forecast from {forecast.forecast_from.isoformat()}."
+            ),
+        ]
+    )
+
+
 def describe_destinations(config):
     enabled = [item for item in config.destinations if item.enabled]
     if not enabled:
@@ -467,7 +589,7 @@ def main(argv=None):
     try:
         config = load_config(args.config)
         print(describe_destinations(config))
-        latest, previous, month, services = fetch_report_figures(date.today())
+        latest, previous, month, services, forecast = fetch_report_figures(date.today())
     except ConfigError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -490,6 +612,8 @@ def main(argv=None):
     print(describe_month_comparison(month))
     print()
     print(describe_top_services(latest.day, services, latest.unit, latest.estimated))
+    print()
+    print(describe_forecast(forecast))
     print()
     print("Sample data. The report below is still fake.")
     print()

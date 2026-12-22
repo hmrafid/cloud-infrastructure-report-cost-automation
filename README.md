@@ -13,11 +13,11 @@ The report is meant to include:
 
 ## What works now
 
-The program reads a config file and prints which destinations are on or off. It then asks AWS Cost Explorer for the latest complete day, the day before that, and the change between them. It also adds up this month through that day and compares it with the same days of last month, and it lists the top five services for that day. Those figures are Unblended Cost, with credits and refunds left out. Today's charges are skipped because they are still incomplete. If AWS has not marked any recent day complete, the program uses the latest earlier day and says that it is still estimated. The rest of the printed report is sample data. The message is not sent yet.
+The program reads a config file and prints which destinations are on or off. It then asks AWS Cost Explorer for the latest complete day, the day before that, and the change between them. It also adds up this month through that day and compares it with the same days of last month, and it lists the top five services for that day. It then asks Cost Explorer for a forecast of the rest of the month and adds that to the spend already recorded, which gives a month-end forecast and an 80% range. Those figures are Unblended Cost, with credits and refunds left out. Today's charges are skipped because they are still incomplete. If AWS has not marked any recent day complete, the program uses the latest earlier day and says that it is still estimated. Anomalies are still sample data. The message is not sent yet.
 
-Each run calls Cost Explorer twice: once for the daily totals from the start of last month through today, and once for that day's costs grouped by service. Each call costs $0.01.
+Each run calls Cost Explorer three times: daily totals from the start of last month through today, that day's costs grouped by service, and the forecast for the rest of the month. Each call costs $0.01.
 
-The program uses the AWS credentials already on this machine (`aws configure`, or access keys in the environment). The identity needs permission for `ce:GetCostAndUsage`. Cost Explorer is called in `us-east-1`.
+The program uses the AWS credentials already on this machine (`aws configure`, or access keys in the environment). The identity needs permission for `ce:GetCostAndUsage` and `ce:GetCostForecast`. Cost Explorer is called in `us-east-1`. If the forecast permission is missing, the rest of the report still prints and the forecast line says the permission is missing.
 
 Requires Python 3.11.
 
