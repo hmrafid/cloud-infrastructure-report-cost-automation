@@ -13,9 +13,9 @@ The report is meant to include:
 
 ## What works now
 
-The program reads a config file and prints which destinations are on or off. It then asks AWS Cost Explorer for the latest complete day, the day before that, and the change between them. Those figures are Unblended Cost, with credits and refunds left out. Today's charges are skipped because they are still incomplete. If AWS has not marked any recent day complete, the program uses the latest earlier day and says that it is still estimated. The rest of the printed report is sample data. The message is not sent yet.
+The program reads a config file and prints which destinations are on or off. It then asks AWS Cost Explorer for the latest complete day, the day before that, and the change between them. It also adds up this month through that day and compares it with the same days of last month. Those figures are Unblended Cost, with credits and refunds left out. Today's charges are skipped because they are still incomplete. If AWS has not marked any recent day complete, the program uses the latest earlier day and says that it is still estimated. The rest of the printed report is sample data. The message is not sent yet.
 
-Each run calls Cost Explorer once. That API call costs $0.01.
+Each run calls Cost Explorer once, for the days from the start of last month through today. That API call costs $0.01.
 
 The program uses the AWS credentials already on this machine (`aws configure`, or access keys in the environment). The identity needs permission for `ce:GetCostAndUsage`. Cost Explorer is called in `us-east-1`.
 

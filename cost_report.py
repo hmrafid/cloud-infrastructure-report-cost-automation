@@ -1,8 +1,8 @@
 """Print a daily AWS cost report.
 
-The latest day, the day before it, and the change come from Cost Explorer.
-The rest of the report is still sample data. A config file lists where the
-report would be sent.
+The latest day, the day before it, and month-to-date spend come from Cost
+Explorer. The rest of the report is still sample data. A config file lists
+where the report would be sent.
 """
 
 import argparse
@@ -47,6 +47,18 @@ class Config:
 class DayTotal:
     day: date
     amount: Decimal
+    unit: str
+    estimated: bool
+
+
+@dataclass(frozen=True)
+class MonthComparison:
+    month_start: date
+    month_through: date
+    month_total: Decimal
+    prior_start: date
+    prior_through: date
+    prior_total: Decimal
     unit: str
     estimated: bool
 
@@ -226,9 +238,59 @@ def cost_explorer_client():
     )
 
 
+def previous_month_start(day):
+    this_month_start = day.replace(day=1)
+    return (this_month_start - timedelta(days=1)).replace(day=1)
+
+
+def same_point_last_month(day):
+    prior_start = previous_month_start(day)
+    prior_month_end = day.replace(day=1) - timedelta(days=1)
+    through_day = min(day.day, prior_month_end.day)
+    return prior_start, prior_start.replace(day=through_day)
+
+
+def report_window_start(today):
+    yesterday = today - timedelta(days=1)
+    return previous_month_start(yesterday)
+
+
+def sum_days(totals, start, through):
+    total = Decimal("0")
+    unit = "USD"
+    estimated = False
+    day = start
+    while day <= through:
+        item = totals.get(day)
+        if item is not None:
+            total += item.amount
+            unit = item.unit
+            if item.estimated:
+                estimated = True
+        day += timedelta(days=1)
+    return total, unit, estimated
+
+
+def month_comparison(results, today, latest_day):
+    totals = day_totals_by_date(results, today)
+    month_start = latest_day.replace(day=1)
+    month_total, unit, month_estimated = sum_days(totals, month_start, latest_day)
+    prior_start, prior_through = same_point_last_month(latest_day)
+    prior_total, prior_unit, prior_estimated = sum_days(totals, prior_start, prior_through)
+    return MonthComparison(
+        month_start=month_start,
+        month_through=latest_day,
+        month_total=month_total,
+        prior_start=prior_start,
+        prior_through=prior_through,
+        prior_total=prior_total,
+        unit=unit if unit else prior_unit,
+        estimated=month_estimated or prior_estimated,
+    )
+
+
 def fetch_daily_totals(client, today):
-    # One extra day so the day before the oldest candidate is in the results.
-    start = today - timedelta(days=DAILY_LOOKBACK_DAYS + 1)
+    start = report_window_start(today)
     end = today + timedelta(days=1)
     request = {
         "TimePeriod": {"Start": start.isoformat(), "End": end.isoformat()},
@@ -254,9 +316,11 @@ def fetch_daily_totals(client, today):
         request["NextPageToken"] = token
 
 
-def fetch_day_comparison(today):
+def fetch_report_figures(today):
     results = fetch_daily_totals(cost_explorer_client(), today)
-    return select_latest_day_and_previous(results, today)
+    latest, previous = select_latest_day_and_previous(results, today)
+    month = month_comparison(results, today, latest.day)
+    return latest, previous, month
 
 
 def describe_day_comparison(latest, previous):
@@ -271,6 +335,28 @@ def describe_day_comparison(latest, previous):
             f"Previous day: {previous.day.isoformat()}",
             f"Total: {format_money(previous.amount, previous.unit)}",
             f"Change: {format_change(latest.amount, previous.amount, latest.unit)}",
+        ]
+    )
+
+
+def describe_month_comparison(month):
+    if month.estimated:
+        note = " (includes days still estimated)"
+    else:
+        note = ""
+    return "\n".join(
+        [
+            (
+                f"Month to date ({month.month_start.isoformat()} to "
+                f"{month.month_through.isoformat()}): "
+                f"{format_money(month.month_total, month.unit)}{note}"
+            ),
+            (
+                f"Same point last month ({month.prior_start.isoformat()} to "
+                f"{month.prior_through.isoformat()}): "
+                f"{format_money(month.prior_total, month.unit)}"
+            ),
+            f"Change: {format_change(month.month_total, month.prior_total, month.unit)}",
         ]
     )
 
@@ -320,7 +406,7 @@ def main(argv=None):
     try:
         config = load_config(args.config)
         print(describe_destinations(config))
-        latest, previous = fetch_day_comparison(date.today())
+        latest, previous, month = fetch_report_figures(date.today())
     except ConfigError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -339,6 +425,8 @@ def main(argv=None):
         return 1
     print()
     print(describe_day_comparison(latest, previous))
+    print()
+    print(describe_month_comparison(month))
     print()
     print("Sample data. The report below is still fake.")
     print()
