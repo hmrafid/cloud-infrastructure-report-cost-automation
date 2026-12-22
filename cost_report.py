@@ -1,8 +1,8 @@
 """Print a daily AWS cost report.
 
-The latest day, the day before it, and month-to-date spend come from Cost
-Explorer. The rest of the report is still sample data. A config file lists
-where the report would be sent.
+The latest day, the day before it, month-to-date spend, and the top services
+come from Cost Explorer. The rest of the report is still sample data. A config
+file lists where the report would be sent.
 """
 
 import argparse
@@ -20,6 +20,7 @@ from botocore.exceptions import ClientError, NoCredentialsError
 SUPPORTED_DESTINATION_TYPES = ("google_chat",)
 COST_EXPLORER_REGION = "us-east-1"
 DAILY_LOOKBACK_DAYS = 4
+TOP_SERVICE_COUNT = 5
 EXCLUDED_RECORD_TYPES = ("Credit", "Refund")
 
 
@@ -289,6 +290,17 @@ def month_comparison(results, today, latest_day):
     )
 
 
+def cost_filter():
+    return {
+        "Not": {
+            "Dimensions": {
+                "Key": "RECORD_TYPE",
+                "Values": list(EXCLUDED_RECORD_TYPES),
+            }
+        }
+    }
+
+
 def fetch_daily_totals(client, today):
     start = report_window_start(today)
     end = today + timedelta(days=1)
@@ -296,14 +308,7 @@ def fetch_daily_totals(client, today):
         "TimePeriod": {"Start": start.isoformat(), "End": end.isoformat()},
         "Granularity": "DAILY",
         "Metrics": ["UnblendedCost"],
-        "Filter": {
-            "Not": {
-                "Dimensions": {
-                    "Key": "RECORD_TYPE",
-                    "Values": list(EXCLUDED_RECORD_TYPES),
-                }
-            }
-        },
+        "Filter": cost_filter(),
     }
     results = []
     # GetCostAndUsage has no paginator. Follow NextPageToken until it is absent.
@@ -316,11 +321,53 @@ def fetch_daily_totals(client, today):
         request["NextPageToken"] = token
 
 
+def fetch_service_costs(client, day):
+    request = {
+        "TimePeriod": {
+            "Start": day.isoformat(),
+            "End": (day + timedelta(days=1)).isoformat(),
+        },
+        "Granularity": "DAILY",
+        "Metrics": ["UnblendedCost"],
+        "GroupBy": [{"Type": "DIMENSION", "Key": "SERVICE"}],
+        "Filter": cost_filter(),
+    }
+    results = []
+    while True:
+        page = client.get_cost_and_usage(**request)
+        results.extend(page.get("ResultsByTime", []))
+        token = page.get("NextPageToken")
+        if not token:
+            return results
+        request["NextPageToken"] = token
+
+
+def service_costs_from_results(results):
+    services = []
+    for item in results:
+        for group in item.get("Groups", []):
+            cost = group["Metrics"]["UnblendedCost"]
+            amount = Decimal(cost["Amount"])
+            shown = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if shown > 0:
+                services.append(ServiceCost(group["Keys"][0], amount))
+    return services
+
+
+def top_services(services, limit=TOP_SERVICE_COUNT):
+    ranked = sorted(services, key=lambda item: (-item.amount, item.name))
+    return tuple(ranked[:limit])
+
+
 def fetch_report_figures(today):
-    results = fetch_daily_totals(cost_explorer_client(), today)
+    client = cost_explorer_client()
+    results = fetch_daily_totals(client, today)
     latest, previous = select_latest_day_and_previous(results, today)
     month = month_comparison(results, today, latest.day)
-    return latest, previous, month
+    services = top_services(
+        service_costs_from_results(fetch_service_costs(client, latest.day))
+    )
+    return latest, previous, month, services
 
 
 def describe_day_comparison(latest, previous):
@@ -359,6 +406,20 @@ def describe_month_comparison(month):
             f"Change: {format_change(month.month_total, month.prior_total, month.unit)}",
         ]
     )
+
+
+def describe_top_services(day, services, unit, estimated):
+    if estimated:
+        heading = f"Top services on {day.isoformat()} (still estimated):"
+    else:
+        heading = f"Top services on {day.isoformat()}:"
+    lines = [heading]
+    if not services:
+        lines.append("None")
+        return "\n".join(lines)
+    for index, item in enumerate(services, start=1):
+        lines.append(f"{index}. {item.name} — {format_money(item.amount, unit)}")
+    return "\n".join(lines)
 
 
 def describe_destinations(config):
@@ -406,7 +467,7 @@ def main(argv=None):
     try:
         config = load_config(args.config)
         print(describe_destinations(config))
-        latest, previous, month = fetch_report_figures(date.today())
+        latest, previous, month, services = fetch_report_figures(date.today())
     except ConfigError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -427,6 +488,8 @@ def main(argv=None):
     print(describe_day_comparison(latest, previous))
     print()
     print(describe_month_comparison(month))
+    print()
+    print(describe_top_services(latest.day, services, latest.unit, latest.estimated))
     print()
     print("Sample data. The report below is still fake.")
     print()
