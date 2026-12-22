@@ -1,23 +1,27 @@
-"""Print a daily AWS cost report.
+"""Print a daily AWS cost report and send it to the enabled destinations.
 
 The daily figures, the month-end forecast, and open cost anomalies come
-from Cost Explorer. A config file lists where the report would be sent.
-The printed sample report underneath is still fake.
+from Cost Explorer. A config file lists where the report is sent.
 """
 
 import argparse
 import json
+import os
+import smtplib
 import sys
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from email.message import EmailMessage
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 import boto3
 from botocore.config import Config as BotoConfig
 from botocore.exceptions import ClientError, NoCredentialsError
 
 
-SUPPORTED_DESTINATION_TYPES = ("google_chat",)
+SUPPORTED_DESTINATION_TYPES = ("google_chat", "email")
 COST_EXPLORER_REGION = "us-east-1"
 DAILY_LOOKBACK_DAYS = 4
 TOP_SERVICE_COUNT = 5
@@ -38,6 +42,13 @@ class Destination:
     destination_type: str
     name: str
     enabled: bool
+    webhook_url: str
+    email_to: str
+    email_from: str
+    smtp_host: str
+    smtp_port: int
+    smtp_user: str
+    smtp_password: str
 
 
 @dataclass(frozen=True)
@@ -213,7 +224,51 @@ def _destination_from_item(index, item):
         )
     if not isinstance(enabled, bool):
         raise ConfigError(f"Destination {index} needs enabled set to true or false.")
-    return Destination(destination_type=destination_type, name=name, enabled=enabled)
+    webhook_url = resolve_secret(item.get("webhook_url"), index, "webhook_url")
+    email_to = optional_text(item.get("to"), index, "to")
+    email_from = optional_text(item.get("from"), index, "from")
+    smtp_host = optional_text(item.get("smtp_host"), index, "smtp_host")
+    smtp_port = smtp_port_from_item(item.get("smtp_port"), index)
+    smtp_user = resolve_secret(item.get("smtp_user"), index, "smtp_user")
+    smtp_password = resolve_secret(item.get("smtp_password"), index, "smtp_password")
+    return Destination(
+        destination_type=destination_type,
+        name=name,
+        enabled=enabled,
+        webhook_url=webhook_url,
+        email_to=email_to,
+        email_from=email_from,
+        smtp_host=smtp_host,
+        smtp_port=smtp_port,
+        smtp_user=smtp_user,
+        smtp_password=smtp_password,
+    )
+
+
+def optional_text(value, index, field):
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ConfigError(f"Destination {index} {field} must be text.")
+    return value
+
+
+def smtp_port_from_item(value, index):
+    if value is None:
+        return 587
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ConfigError(f"Destination {index} smtp_port must be a positive number.")
+    return value
+
+
+def resolve_secret(value, index, field):
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ConfigError(f"Destination {index} {field} must be text.")
+    if value.startswith("${") and value.endswith("}") and len(value) > 3:
+        return os.environ.get(value[2:-1], "")
+    return value
 
 
 def day_totals_by_date(results, today):
@@ -664,9 +719,102 @@ def sample_report():
     )
 
 
+def build_report_text(latest, previous, month, services, forecast, anomalies):
+    return "\n\n".join(
+        [
+            "AWS cost report",
+            describe_day_comparison(latest, previous),
+            describe_month_comparison(month),
+            describe_top_services(latest.day, services, latest.unit, latest.estimated),
+            describe_forecast(forecast),
+            describe_anomalies(anomalies),
+        ]
+    )
+
+
+def send_google_chat(webhook_url, text):
+    if not webhook_url.startswith("https://"):
+        raise ConfigError("Google Chat webhook URL must start with https://")
+    body = json.dumps({"text": text}).encode("utf-8")
+    request = Request(
+        webhook_url,
+        data=body,
+        headers={"Content-Type": "application/json; charset=UTF-8"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=20) as response:
+            response.read()
+    except HTTPError as exc:
+        raise ConfigError(
+            f"Google Chat rejected the report with HTTP {exc.code}."
+        ) from exc
+    except URLError as exc:
+        raise ConfigError("Google Chat could not be reached.") from exc
+
+
+def send_email(destination, text):
+    missing = [
+        field
+        for field, value in (
+            ("to", destination.email_to),
+            ("from", destination.email_from),
+            ("smtp_host", destination.smtp_host),
+        )
+        if value == ""
+    ]
+    if missing:
+        raise ConfigError(
+            f"Destination {destination.name} is enabled but is missing {', '.join(missing)}."
+        )
+    if destination.smtp_user and destination.smtp_password == "":
+        raise ConfigError(
+            f"Destination {destination.name} is enabled but has no SMTP password."
+        )
+    message = EmailMessage()
+    message["Subject"] = "AWS cost report"
+    message["From"] = destination.email_from
+    message["To"] = destination.email_to
+    message.set_content(text)
+    try:
+        with smtplib.SMTP(destination.smtp_host, destination.smtp_port, timeout=20) as smtp:
+            smtp.starttls()
+            if destination.smtp_user:
+                smtp.login(destination.smtp_user, destination.smtp_password)
+            smtp.send_message(message)
+    except smtplib.SMTPException as exc:
+        raise ConfigError(f"Email to {destination.name} could not be sent.") from exc
+    except OSError as exc:
+        raise ConfigError(
+            f"Email server for {destination.name} could not be reached."
+        ) from exc
+
+
+def send_report(config, text):
+    sent = []
+    for destination in config.destinations:
+        if not destination.enabled:
+            continue
+        if destination.destination_type == "google_chat":
+            if destination.webhook_url == "":
+                raise ConfigError(
+                    f"Destination {destination.name} is enabled but has no webhook URL."
+                )
+            send_google_chat(destination.webhook_url, text)
+        elif destination.destination_type == "email":
+            send_email(destination, text)
+        sent.append(destination.name)
+    return sent
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Print a daily AWS cost report.")
     parser.add_argument("--config", required=True, help="Path to the JSON config file")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the report and do not send it",
+    )
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
@@ -690,20 +838,20 @@ def main(argv=None):
     except ClientError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
+    text = build_report_text(latest, previous, month, services, forecast, anomalies)
     print()
-    print(describe_day_comparison(latest, previous))
+    print(text)
+    if args.dry_run:
+        print()
+        print("Dry run. The report was not sent.")
+        return 0
+    try:
+        sent = send_report(config, text)
+    except ConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     print()
-    print(describe_month_comparison(month))
-    print()
-    print(describe_top_services(latest.day, services, latest.unit, latest.estimated))
-    print()
-    print(describe_forecast(forecast))
-    print()
-    print(describe_anomalies(anomalies))
-    print()
-    print("Sample data. The report below is still fake.")
-    print()
-    print(render(sample_report()))
+    print("Sent to: " + ", ".join(sent))
     return 0
 
 

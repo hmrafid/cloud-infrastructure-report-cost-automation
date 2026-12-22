@@ -3,12 +3,24 @@
     {
       "type": "google_chat",
       "name": "billing",
-      "enabled": true
+      "enabled": true,
+      "webhook_url": "${GOOGLE_CHAT_WEBHOOK_URL}"
     },
     {
       "type": "google_chat",
       "name": "personal",
       "enabled": false
+    },
+    {
+      "type": "email",
+      "name": "finance",
+      "enabled": false,
+      "to": "finance@example.com",
+      "from": "reports@example.com",
+      "smtp_host": "smtp.example.com",
+      "smtp_port": 587,
+      "smtp_user": "${SMTP_USER}",
+      "smtp_password": "${SMTP_PASSWORD}"
     }
   ]
 }
