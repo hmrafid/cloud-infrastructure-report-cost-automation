@@ -1,8 +1,8 @@
 # AWS daily cost report
 
-A Python program that reads one AWS account's costs and sends a daily report to the destinations switched on in a config file. Destinations can be Google Chat or email.
+A Python program that reads one AWS account's costs and sends the report to the destinations switched on in a config file. Destinations can be Google Chat or email. You run the program yourself. It is not scheduled yet.
 
-The report is meant to include:
+The report includes:
 
 - the latest complete day's total
 - the change from the day before
@@ -13,7 +13,7 @@ The report is meant to include:
 
 ## What works now
 
-The program reads a config file and prints which destinations are on or off. It then asks AWS Cost Explorer for the latest complete day, the day before that, and the change between them. It also adds up this month through that day and compares it with the same days of last month, and it lists the top five services for that day. It then asks Cost Explorer for a forecast of the rest of the month and adds that to the spend already recorded, which gives a month-end forecast and an 80% range. Those figures are Unblended Cost, with credits and refunds left out. Today's charges are skipped because they are still incomplete. If AWS has not marked any recent day complete, the program uses the latest earlier day and says that it is still estimated. It also lists open cost anomalies from the start of last month: anomalies whose end date is on or after the latest report day, and that were not marked as "not an anomaly". The finished report is printed and then sent to each destination that is switched on. Google Chat uses an incoming webhook. Email uses SMTP.
+The program reads a config file and prints which destinations are on or off. It then asks AWS Cost Explorer for the latest complete day, the day before that, and the change between them. It also adds up this month through that day and compares it with the same days of last month, and it lists the top five services for that day. It then asks Cost Explorer for a forecast of the rest of the month and adds that to the spend already recorded, which gives a month-end forecast and an 80% range. Those figures are Unblended Cost, with credits and refunds left out. Today's charges are skipped because they are still incomplete. If AWS has not marked any recent day complete, the program uses the latest earlier day and says that it is still estimated. It also lists open cost anomalies from the start of last month: anomalies whose end date is on or after the latest report day, and that were not marked as "not an anomaly". The finished report is printed and then sent to each destination that is switched on. Google Chat uses an incoming webhook. Email uses SMTP on port 587 with TLS.
 
 Each run calls Cost Explorer for the daily totals, that day's costs grouped by service, the forecast, and the anomalies. The cost and forecast calls cost $0.01 each.
 
@@ -28,11 +28,19 @@ export GOOGLE_CHAT_WEBHOOK_URL='https://chat.googleapis.com/...'
 .venv/bin/python cost_report.py --config config.example.json
 ```
 
-`--dry-run` prints the report and does not send it.
+`config.example.json` has the Google Chat destination `billing` switched on, so that command needs `GOOGLE_CHAT_WEBHOOK_URL`. The email destination `finance` is switched off.
+
+To print the report without sending it:
+
+```bash
+.venv/bin/python cost_report.py --config config.example.json --dry-run
+```
 
 ## Config
 
 `config.example.json` lists destinations. Copy it to `config.json` to make a local file. `config.json` is gitignored.
+
+A Google Chat destination needs `webhook_url`. An email destination needs `to`, `from`, `smtp_host`, and, when `smtp_user` is set, `smtp_password`. `${NAME}` reads that environment variable, so secrets stay out of git.
 
 ```json
 {
@@ -42,6 +50,17 @@ export GOOGLE_CHAT_WEBHOOK_URL='https://chat.googleapis.com/...'
       "name": "billing",
       "enabled": true,
       "webhook_url": "${GOOGLE_CHAT_WEBHOOK_URL}"
+    },
+    {
+      "type": "email",
+      "name": "finance",
+      "enabled": false,
+      "to": "finance@example.com",
+      "from": "reports@example.com",
+      "smtp_host": "smtp.example.com",
+      "smtp_port": 587,
+      "smtp_user": "${SMTP_USER}",
+      "smtp_password": "${SMTP_PASSWORD}"
     }
   ]
 }
@@ -52,8 +71,10 @@ export GOOGLE_CHAT_WEBHOOK_URL='https://chat.googleapis.com/...'
 | `type` | Where the report goes. `google_chat` or `email`. |
 | `name` | A label so two destinations of the same type can be told apart. |
 | `enabled` | `true` sends the report there. `false` keeps it in the list but skips it. |
-| `webhook_url` | Google Chat only. The incoming webhook. `${GOOGLE_CHAT_WEBHOOK_URL}` reads that environment variable, so the URL stays out of git. |
+| `webhook_url` | Google Chat only. The incoming webhook. |
 | `to`, `from`, `smtp_host`, `smtp_port` | Email only. Who receives the report, who it is from, and the SMTP server. Port `587` is the default. |
-| `smtp_user`, `smtp_password` | Email only. `${SMTP_USER}` and `${SMTP_PASSWORD}` read those environment variables. |
+| `smtp_user`, `smtp_password` | Email only. The SMTP login. |
 
-At least one destination must be enabled. A missing file, invalid JSON, or an unknown `type` stops the program with an error.
+To send email, set `finance` to `"enabled": true`, replace the example addresses and SMTP host, and set `SMTP_USER` and `SMTP_PASSWORD`.
+
+At least one destination must be enabled. A missing file, invalid JSON, an unknown `type`, or an enabled destination that is missing its webhook or SMTP settings stops the program with an error.
