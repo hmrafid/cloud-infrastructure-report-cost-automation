@@ -1,8 +1,8 @@
 """Print a daily AWS cost report.
 
-The latest day, the day before it, month-to-date spend, the top services,
-and the month-end forecast come from Cost Explorer. Anomalies are still
-sample data. A config file lists where the report would be sent.
+The daily figures, the month-end forecast, and open cost anomalies come
+from Cost Explorer. A config file lists where the report would be sent.
+The printed sample report underneath is still fake.
 """
 
 import argparse
@@ -21,6 +21,7 @@ SUPPORTED_DESTINATION_TYPES = ("google_chat",)
 COST_EXPLORER_REGION = "us-east-1"
 DAILY_LOOKBACK_DAYS = 4
 TOP_SERVICE_COUNT = 5
+ANOMALY_LIMIT = 5
 EXCLUDED_RECORD_TYPES = ("Credit", "Refund")
 
 
@@ -72,6 +73,21 @@ class MonthForecast:
     unit: str
     known_through: date
     forecast_from: date
+    note: str
+
+
+@dataclass(frozen=True)
+class Anomaly:
+    start: date
+    end: date
+    service: str
+    impact: Decimal
+    unit: str
+
+
+@dataclass(frozen=True)
+class AnomalyReport:
+    items: tuple
     note: str
 
 
@@ -466,7 +482,58 @@ def fetch_report_figures(today):
         service_costs_from_results(fetch_service_costs(client, latest.day))
     )
     forecast = month_end_forecast(client, results, today, latest, month)
-    return latest, previous, month, services, forecast
+    anomalies = fetch_open_anomalies(client, today, latest.day, latest.unit)
+    return latest, previous, month, services, forecast, anomalies
+
+
+def anomaly_day(value):
+    return date.fromisoformat(value[:10])
+
+
+def open_anomalies(raw_anomalies, latest_day, unit, limit=ANOMALY_LIMIT):
+    opened = []
+    for item in raw_anomalies:
+        if item.get("Feedback") == "NO":
+            continue
+        end_text = item.get("AnomalyEndDate") or item.get("AnomalyStartDate")
+        if not end_text or not item.get("AnomalyStartDate"):
+            continue
+        end = anomaly_day(end_text)
+        if end < latest_day:
+            continue
+        impact = item.get("Impact") or {}
+        opened.append(
+            Anomaly(
+                start=anomaly_day(item["AnomalyStartDate"]),
+                end=end,
+                service=item.get("DimensionValue") or "Unknown service",
+                impact=Decimal(str(impact.get("TotalImpact", "0"))),
+                unit=unit,
+            )
+        )
+    opened.sort(key=lambda item: (-item.impact, item.service, item.start))
+    return tuple(opened[:limit])
+
+
+def fetch_open_anomalies(client, today, latest_day, unit):
+    try:
+        paginator = client.get_paginator("get_anomalies")
+        raw = []
+        for page in paginator.paginate(
+            DateInterval={
+                "StartDate": report_window_start(today).isoformat(),
+                "EndDate": today.isoformat(),
+            }
+        ):
+            raw.extend(page.get("Anomalies", []))
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "AccessDeniedException":
+            return AnomalyReport(
+                items=(),
+                note="Anomalies unavailable: this AWS identity needs ce:GetAnomalies.",
+            )
+        raise
+    return AnomalyReport(items=open_anomalies(raw, latest_day, unit), note="")
 
 
 def describe_day_comparison(latest, previous):
@@ -544,6 +611,21 @@ def describe_forecast(forecast):
     )
 
 
+def describe_anomalies(report):
+    if report.note:
+        return report.note
+    lines = ["Open anomalies:"]
+    if not report.items:
+        lines.append("None")
+        return "\n".join(lines)
+    for item in report.items:
+        lines.append(
+            f"- {item.service}, started {item.start.isoformat()}, "
+            f"impact {format_money(item.impact, item.unit)}"
+        )
+    return "\n".join(lines)
+
+
 def describe_destinations(config):
     enabled = [item for item in config.destinations if item.enabled]
     if not enabled:
@@ -589,7 +671,9 @@ def main(argv=None):
     try:
         config = load_config(args.config)
         print(describe_destinations(config))
-        latest, previous, month, services, forecast = fetch_report_figures(date.today())
+        latest, previous, month, services, forecast, anomalies = fetch_report_figures(
+            date.today()
+        )
     except ConfigError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -614,6 +698,8 @@ def main(argv=None):
     print(describe_top_services(latest.day, services, latest.unit, latest.estimated))
     print()
     print(describe_forecast(forecast))
+    print()
+    print(describe_anomalies(anomalies))
     print()
     print("Sample data. The report below is still fake.")
     print()
