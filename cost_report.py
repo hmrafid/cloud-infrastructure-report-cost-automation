@@ -108,25 +108,6 @@ class ServiceCost:
     amount: Decimal
 
 
-@dataclass(frozen=True)
-class CostReport:
-    latest_day: str
-    previous_day: str
-    services: tuple
-    previous_total: Decimal
-    month_start: str
-    month_through: str
-    month_total: Decimal
-    prior_start: str
-    prior_through: str
-    prior_total: Decimal
-    forecast_total: Decimal
-    forecast_low: Decimal
-    forecast_high: Decimal
-    anomalies: tuple
-    unit: str = "USD"
-
-
 def format_money(amount, unit):
     quantized = Decimal(amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return f"{quantized:,.2f} {unit}"
@@ -141,50 +122,6 @@ def format_change(current, previous, unit):
         Decimal("0.1"), rounding=ROUND_HALF_UP
     )
     return f"{shown:+,.2f} {unit} ({percent:+.1f}%)"
-
-
-def render(report):
-    latest_total = sum((item.amount for item in report.services), Decimal("0"))
-    ranked = sorted(report.services, key=lambda item: item.amount, reverse=True)
-    lines = [
-        "AWS cost report",
-        f"Latest complete day: {report.latest_day}",
-        f"Total: {format_money(latest_total, report.unit)}",
-        f"Previous day: {report.previous_day}",
-        f"Total: {format_money(report.previous_total, report.unit)}",
-        f"Change: {format_change(latest_total, report.previous_total, report.unit)}",
-        "",
-        (
-            f"Month to date ({report.month_start} to {report.month_through}): "
-            f"{format_money(report.month_total, report.unit)}"
-        ),
-        (
-            f"Same point last month ({report.prior_start} to {report.prior_through}): "
-            f"{format_money(report.prior_total, report.unit)}"
-        ),
-        f"Change: {format_change(report.month_total, report.prior_total, report.unit)}",
-        "",
-        f"Top services on {report.latest_day}:",
-    ]
-    for index, item in enumerate(ranked, start=1):
-        lines.append(f"{index}. {item.name} — {format_money(item.amount, report.unit)}")
-    lines.extend(
-        [
-            "",
-            (
-                "Month-end forecast: "
-                f"{format_money(report.forecast_total, report.unit)} "
-                f"(range {format_money(report.forecast_low, report.unit)} "
-                f"to {format_money(report.forecast_high, report.unit)})"
-            ),
-            "Open anomalies:",
-        ]
-    )
-    if report.anomalies:
-        lines.extend(f"- {item}" for item in report.anomalies)
-    else:
-        lines.append("None")
-    return "\n".join(lines)
 
 
 def load_config(path):
@@ -692,31 +629,6 @@ def describe_destinations(config):
         state = "on" if item.enabled else "off"
         lines.append(f"- {item.name} ({item.destination_type}): {state}")
     return "\n".join(lines)
-
-
-def sample_report():
-    return CostReport(
-        latest_day="2026-12-15",
-        previous_day="2026-12-14",
-        services=(
-            ServiceCost("Amazon Simple Storage Service", Decimal("9.40")),
-            ServiceCost("Amazon Elastic Compute Cloud - Compute", Decimal("18.20")),
-            ServiceCost("EC2 - Other", Decimal("2.40")),
-            ServiceCost("Amazon Relational Database Service", Decimal("8.15")),
-            ServiceCost("AmazonCloudWatch", Decimal("4.03")),
-        ),
-        previous_total=Decimal("39.01"),
-        month_start="2026-12-01",
-        month_through="2026-12-15",
-        month_total=Decimal("610.22"),
-        prior_start="2026-11-01",
-        prior_through="2026-11-15",
-        prior_total=Decimal("580.00"),
-        forecast_total=Decimal("1240.00"),
-        forecast_low=Decimal("1180.00"),
-        forecast_high=Decimal("1310.00"),
-        anomalies=(),
-    )
 
 
 def build_report_text(latest, previous, month, services, forecast, anomalies):
