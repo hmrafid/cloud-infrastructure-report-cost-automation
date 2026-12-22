@@ -22,5 +22,22 @@
       "smtp_user": "${SMTP_USER}",
       "smtp_password": "${SMTP_PASSWORD}"
     }
+  ],
+  "digitalocean_teams": [
+    {
+      "name": "team-one",
+      "enabled": true,
+      "token": "${DO_TOKEN_TEAM_ONE}"
+    },
+    {
+      "name": "team-two",
+      "enabled": true,
+      "token": "${DO_TOKEN_TEAM_TWO}"
+    },
+    {
+      "name": "team-three",
+      "enabled": true,
+      "token": "${DO_TOKEN_TEAM_THREE}"
+    }
   ]
 }

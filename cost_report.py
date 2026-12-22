@@ -52,8 +52,16 @@ class Destination:
 
 
 @dataclass(frozen=True)
+class DigitalOceanTeam:
+    name: str
+    enabled: bool
+    token: str
+
+
+@dataclass(frozen=True)
 class Config:
     destinations: tuple
+    digitalocean_teams: tuple
 
 
 @dataclass(frozen=True)
@@ -143,7 +151,32 @@ def load_config(path):
         _destination_from_item(index, item)
         for index, item in enumerate(raw_destinations, start=1)
     )
-    return Config(destinations=destinations)
+    teams = _digitalocean_teams_from_config(data.get("digitalocean_teams"))
+    return Config(destinations=destinations, digitalocean_teams=teams)
+
+
+def _digitalocean_teams_from_config(raw_teams):
+    if raw_teams is None:
+        return ()
+    if not isinstance(raw_teams, list):
+        raise ConfigError("digitalocean_teams must be a list.")
+    return tuple(
+        _digitalocean_team_from_item(index, item)
+        for index, item in enumerate(raw_teams, start=1)
+    )
+
+
+def _digitalocean_team_from_item(index, item):
+    if not isinstance(item, dict):
+        raise ConfigError(f"DigitalOcean team {index} must be an object.")
+    name = item.get("name")
+    enabled = item.get("enabled")
+    if not isinstance(name, str) or name.strip() == "":
+        raise ConfigError(f"DigitalOcean team {index} needs a name.")
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"DigitalOcean team {index} needs enabled set to true or false.")
+    token = resolve_secret(item.get("token"), index, "token")
+    return DigitalOceanTeam(name=name, enabled=enabled, token=token)
 
 
 def _destination_from_item(index, item):
@@ -202,7 +235,7 @@ def resolve_secret(value, index, field):
     if value is None:
         return ""
     if not isinstance(value, str):
-        raise ConfigError(f"Destination {index} {field} must be text.")
+        raise ConfigError(f"Item {index} {field} must be text.")
     if value.startswith("${") and value.endswith("}") and len(value) > 3:
         return os.environ.get(value[2:-1], "")
     return value
@@ -631,6 +664,16 @@ def describe_destinations(config):
     return "\n".join(lines)
 
 
+def describe_digitalocean_teams(config):
+    if not config.digitalocean_teams:
+        return "DigitalOcean teams: none"
+    lines = ["DigitalOcean teams:"]
+    for team in config.digitalocean_teams:
+        state = "on" if team.enabled else "off"
+        lines.append(f"- {team.name}: {state}")
+    return "\n".join(lines)
+
+
 def build_report_text(latest, previous, month, services, forecast, anomalies):
     return "\n\n".join(
         [
@@ -731,6 +774,7 @@ def main(argv=None):
     try:
         config = load_config(args.config)
         print(describe_destinations(config))
+        print(describe_digitalocean_teams(config))
         latest, previous, month, services, forecast, anomalies = fetch_report_figures(
             date.today()
         )

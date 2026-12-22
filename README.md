@@ -13,7 +13,7 @@ The report includes:
 
 ## What works now
 
-The program reads a config file and prints which destinations are on or off. It then asks AWS Cost Explorer for the latest complete day, the day before that, and the change between them. It also adds up this month through that day and compares it with the same days of last month, and it lists the top five services for that day. It then asks Cost Explorer for a forecast of the rest of the month and adds that to the spend already recorded, which gives a month-end forecast and an 80% range. Those figures are Unblended Cost, with credits and refunds left out. Today's charges are skipped because they are still incomplete. If AWS has not marked any recent day complete, the program uses the latest earlier day and says that it is still estimated. It also lists open cost anomalies from the start of last month: anomalies whose end date is on or after the latest report day, and that were not marked as "not an anomaly". The finished report is printed and then sent to each destination that is switched on. Google Chat uses an incoming webhook. Email uses SMTP on port 587 with TLS.
+The program reads a config file and prints which destinations are on or off, and which DigitalOcean teams are on or off. It does not call DigitalOcean yet. It then asks AWS Cost Explorer for the latest complete day, the day before that, and the change between them. It also adds up this month through that day and compares it with the same days of last month, and it lists the top five services for that day. It then asks Cost Explorer for a forecast of the rest of the month and adds that to the spend already recorded, which gives a month-end forecast and an 80% range. Those figures are Unblended Cost, with credits and refunds left out. Today's charges are skipped because they are still incomplete. If AWS has not marked any recent day complete, the program uses the latest earlier day and says that it is still estimated. It also lists open cost anomalies from the start of last month: anomalies whose end date is on or after the latest report day, and that were not marked as "not an anomaly". The finished report is printed and then sent to each destination that is switched on. Google Chat uses an incoming webhook. Email uses SMTP on port 587 with TLS.
 
 Each run calls Cost Explorer for the daily totals, that day's costs grouped by service, the forecast, and the anomalies. The cost and forecast calls cost $0.01 each.
 
@@ -76,5 +76,7 @@ A Google Chat destination needs `webhook_url`. An email destination needs `to`, 
 | `smtp_user`, `smtp_password` | Email only. The SMTP login. |
 
 To send email, set `finance` to `"enabled": true`, replace the example addresses and SMTP host, and set `SMTP_USER` and `SMTP_PASSWORD`.
+
+`digitalocean_teams` lists the three teams. Each team has a `name`, an `enabled` switch, and a `token`. `${DO_TOKEN_TEAM_ONE}` and the other token variables read the team API tokens from the environment. Replace `team-one`, `team-two`, and `team-three` with the real team names.
 
 At least one destination must be enabled. A missing file, invalid JSON, an unknown `type`, or an enabled destination that is missing its webhook or SMTP settings stops the program with an error.
